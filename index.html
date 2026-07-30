@@ -299,7 +299,7 @@ body{background:#5a6470;min-height:100vh;display:flex;flex-direction:column;alig
         <div class="lbl" style="font-size:.76rem">OPTIMUM STEP POINT</div>
         <div class="lbl" style="text-align:center;margin-top:6px;color:var(--gray)">— ATC FILED PROFILE —</div>
       </div>
-      <div class="foot" style="margin-top:auto;text-align:right"><span class="tmpy" style="display:inline-flex">TMPY F-PLN</span></div>
+      <div class="foot" style="margin-top:auto;text-align:right"><div class="btn" data-go="init" style="width:120px;display:inline-block">◀ CLOSE</div></div>
     </div>
 
     <!-- MEMO / NOTES -->
@@ -454,9 +454,10 @@ function parseSteps(t){
   let i=t.indexOf('(FPL'); if(i<0)i=0;
   let e=t.indexOf('PBN/',i); if(e<0)e=i+1800;
   const blk=t.slice(i,e);
-  const init=g(blk,/-[NK]\d{4}([FS]\d{3,4})\b/);   // initial cleared level = first CRZ FL
-  const re=/([A-Z]{4,5})\/[NK]\d{4}([FS]\d{3,4})/g; let m,steps=[];
-  while((m=re.exec(blk))!==null) steps.push({wpt:m[1],fl:lvlToFL(m[2]),raw:m[2]});
+  const init=g(blk,/-[NKM]\d{3,4}([FS]\d{3,4})\b/);   // initial cleared level = first CRZ FL
+  // 속도 접두 N/K/M(Mach) 모두, waypoint는 명칭 또는 lat/long(41N170E, 40N160E) 허용
+  const re=/([A-Z0-9]{4,7})\/[NKM]\d{3,4}([FS]\d{3,4})/g; let m,steps=[];
+  while((m=re.exec(blk))!==null){ if(!/[A-Z]/.test(m[1]))continue; steps.push({wpt:m[1],fl:lvlToFL(m[2]),raw:m[2]}); }
   return {init:init?lvlToFL(init).replace('FL',''):null, steps};
 }
 
@@ -484,7 +485,8 @@ function parseOFP(t){
   d.ci=g(t,/CRZ-\s*(\d+)/);
   let am=t.match(/APMS\/([PM])\s*([\d.]+)\s*PCNT/i); if(am)d.apms=(am[1].toUpperCase()==='P'?'+':'-')+parseFloat(am[2])+'%';
   const toc=parseTOC(t); if(toc){d.crzFl='FL '+toc.fl;d.crzTemp=fmtTemp(toc.ot);}
-  m=t.match(/\n([A-Z]{4}\.\.[\s\S]*?)\nDIST LATITUDE/); if(m)d.route=m[1].replace(/\s+/g,' ').trim();
+  // 노선: 출발 ICAO(뒤에 SID명이 붙어도) 로 시작해 DIST LATITUDE 앞까지 — KLAX SUMMR2 MCKEY..LIBBO 형식 대응
+  m=t.match(/\n([A-Z]{4}\b[^\n]*?\.\.[\s\S]*?)\nDIST LATITUDE/); if(m)d.route=m[1].replace(/\s+/g,' ').trim();
   // ATC FPL 루트 & 검증 (CFP 2쪽 vs FPL)
   const fi=t.indexOf('(FPL-');
   if(fi>=0 && d.route){
@@ -499,6 +501,7 @@ function parseOFP(t){
     d.routeChk={cfpOnly:cfpW.filter(w=>!fplW.includes(w)), fplOnly:fplW.filter(w=>!cfpW.includes(w)), n:cfpW.length};
   }
   d.stepData=parseSteps(t);
+  d.edto=parseEDTO(t);
   return d;
 }
 
@@ -525,15 +528,25 @@ function extractNavaids(t){
     if(!ident && name) ident=name.split(' ')[0];
     return {ident:ident||name||'NAV', type, name};
   };
+  // 한 NOTAM 줄에 navaid가 여러 개면 각각 분리 (예 "FMG TACAN AZM" → VOR FMG + TACAN AZM)
+  const parseNavs=h=>{
+    const s=h.replace(/^E\)\s*/,'').trim();
+    let m=s.match(/^([A-Z]{2,4})\s+TACAN\s+([A-Z]{2,4})\b/);              // co-located VOR/TACAN
+    if(m)return [{ident:m[1],type:'VOR',name:''},{ident:m[2],type:'TACAN',name:''}];
+    m=s.match(/^([A-Z]{2,4})\s*\/\s*([A-Z]{2,4})\s+(VORTAC|VOR\/DME|VOR|TACAN|DME|NDB)\b/);  // "AAA/BBB VORTAC"
+    if(m)return [{ident:m[1],type:m[3],name:''},{ident:m[2],type:m[3],name:''}];
+    return [parseName(s)];
+  };
   const flush=()=>{
     if(cur){
       const text=(cur.head+' '+cur.scope.join(' ')).replace(/\s+/g,' ').trim();
-      const key=cur.apt+'|'+cur.nm.ident+'|'+text.slice(0,30);
-      if(text.length>5 && !seen.has(key)){ seen.add(key);
-        const label=cur.nm.ident+(cur.nm.type?' '+cur.nm.type:'')+(cur.nm.name&&cur.nm.name.toUpperCase()!==cur.nm.ident?' · '+cur.nm.name:'');
-        const partial=/RADIAL|R-\d|\bBRG\b|BEYOND|\bBTN\b|\bWI\b|\bNM\b|LIMITAT|LIMITED/i.test(text);
+      const partial=/RADIAL|R-\d|\bBRG\b|BEYOND|\bBTN\b|\bWI\b|\bNM\b|LIMITAT|LIMITED/i.test(text);
+      if(text.length>5) parseNavs(cur.head).forEach(nm=>{
+        const key=cur.apt+'|'+nm.ident+'|'+text.slice(0,30);
+        if(seen.has(key))return; seen.add(key);
+        const label=nm.ident+(nm.type?' '+nm.type:'')+(nm.name&&nm.name.toUpperCase()!==nm.ident?' · '+nm.name:'');
         out.push({apt:cur.apt,typ:cur.typ,name:label,text,partial});
-      }
+      });
     }
     cur=null;
   };
@@ -591,22 +604,21 @@ function renderNavaids(list){
   if(!list||!list.length){sub.textContent='U/S NAVAID 없음';body.innerHTML='<div class="pl" style="color:var(--gray)">NOTAM 상 U/S NAVAID가 없습니다.</div>';return;}
   const full=list.filter(x=>!x.partial).length, part=list.length-full;
   sub.textContent='NOTAM 기준 총 '+list.length+'건 · DESELECT '+full+' · 부분/방위 '+part+' · 항로순 정렬';
-  // list는 이미 항로순 정렬됨. 공항/FIR 분리 후 각 섹션에서 ICAO별 그룹
-  const sect=(items,title,col)=>{
-    if(!items.length)return '';
-    const order=[],groups={};
-    items.forEach(n=>{const k=n.apt||'—'; if(!groups[k]){groups[k]=[];order.push(k);} groups[k].push(n);});
-    let h='<div class="navsect">'+title+' · '+order.length+'개소</div><table class="wxt"><tr><th style="width:11%">'+col+'</th><th style="width:23%">NAVAID</th><th>U/S 내용</th><th style="width:13%">구분</th></tr>';
-    order.forEach((k,gi)=>{groups[k].forEach((n,i)=>{
+  // ICAO(FIR/공항)별 그룹 → 그룹마다 표, navaid 한 건당 한 줄
+  const order=[],groups={};
+  list.forEach(n=>{const k=n.apt||'—'; if(!groups[k]){groups[k]=[];order.push(k);} groups[k].push(n);});
+  let h='';
+  order.forEach(k=>{
+    const isFir=groups[k][0].typ==='FIR';
+    h+='<div class="navsect">'+(isFir?'✈ FIR ':'✈ ')+esc(k)+' <span style="color:var(--gray);font-weight:400">· '+(isFir?'항로(Enroute)':'공항(Terminal)')+' · '+groups[k].length+'건</span></div>';
+    h+='<table class="wxt"><tr><th style="width:26%">NAVAID</th><th>U/S 내용</th><th style="width:14%">구분</th></tr>';
+    groups[k].forEach(n=>{
       const tag=n.partial?'<span style="color:var(--gray)">부분/방위</span>':'<span class="danger">DESELECT</span>';
-      h+='<tr'+(i===0&&gi>0?' style="border-top:2px solid #2c313a"':'')+'><td class="aptc">'+(i===0?esc(k):'')+'</td><td class="nid"><b>'+esc(n.name||'—')+'</b></td><td>'+navHi(n.text)+'</td><td>'+tag+'</td></tr>';
-    });});
-    return h+'</table>';
-  };
-  const firs=list.filter(x=>x.typ==='FIR'), apts=list.filter(x=>x.typ!=='FIR');
-  body.innerHTML=
-    sect(firs,'항로 FIR NAVAID (Enroute)','FIR')+
-    sect(apts,'공항 NAVAID (Terminal)','공항')+
+      h+='<tr><td class="nid"><b>'+esc(n.name||'—')+'</b></td><td>'+navHi(n.text)+'</td><td>'+tag+'</td></tr>';
+    });
+    h+='</table>';
+  });
+  body.innerHTML=h+
     '<div class="pl" style="color:var(--gray);font-size:.68rem;margin-top:8px">※ OFP NOTAM에서 자동 추출(항로 진행순). <span class="danger">DESELECT</span>=전체 U/S, 부분/방위=구간·방위 제한. 실제 FMS deselect는 항로·절차와 대조해 판단하세요.</div>';
 }
 
@@ -668,6 +680,7 @@ function applyData(d){
   const minLb=(LBS(d.finalRes)||0)+(LBS(d.altnFuel)||0); fillBox('minDest',FMT(minLb)+' LB');
   const ex=(LBS(d.fod)||0)-minLb; if(!isNaN(ex))setF('extra',FMT(ex));
   if(d.stepData)renderSteps(d.stepData);
+  renderEDTO(d.edto||null);
   renderRoute(d);
 }
 
@@ -778,78 +791,63 @@ function renderNotamSectors(t){
   });
   return h;
 }
-// ⑨ EDTO 파싱: 표1 Points(EEP/ETP/EXP/Critical) · 표2 ERA · 적용 rule
+// EDTO 파싱 — OFP의 EDTO EQUAL TIME POINT DATA / ENROUTE ALTERNATES에서 추출
 function parseEDTO(t){
-  const raw=(t||'').split('\n').map(l=>l.replace(/\s+$/,''));
-  const s=raw.findIndex(l=>/^⑨|EDTO — EEP|EEP ?\/ ?ETP/.test(l.trim()));
-  if(s<0)return null;
-  const lines=raw.slice(s);
-  const i1=lines.findIndex(l=>/표 ?1|EDTO Points/.test(l));
-  const i2=lines.findIndex(l=>/표 ?2|EDTO ERA/.test(l));
-  const t1=i1>=0?lines.slice(i1+1,i2>=0?i2:lines.length):[];
-  const t2=i2>=0?lines.slice(i2+1):[];
-  const COORD=/^[NS]\d{2} \d{2}\.\d\s+[EW]\d{2,3} \d{2}\.\d/;
-  const PT=/^(EEP\d|ETP\d|EXP\d|Critical Point)\s+(Entry|Exit|Equal Time|Critical)\s+(T\+\d{1,2}:\d{2})\s+(\d{3,4}Z)\s+(.+)/;
-  const points=[]; let coord='',last=null;
-  for(const l of t1){
-    const c=l.trim();
-    if(COORD.test(c)){coord=c;continue;}
-    const m=c.match(PT);
-    if(m){
-      const rem=m[5].trim();
-      const em=rem.match(/^(=\s*ETP\d[^)]*\)|[A-Z]{4}(?:\s*↔\s*[A-Z]{4})?)\s*(.*)$/);
-      last={point:m[1],type:m[2],tp:m[3],utc:m[4],coord,era:em?em[1]:'',rule:em?em[2]:rem};
-      points.push(last); coord=''; continue;
-    }
-    if(last && /^[A-Z0-9]{1,6}$/.test(c)) last.rule=(last.rule+' '+c).trim();
+  if(!t)return null;
+  const min=(t.match(/(\d{2,3})\s*MIN EDTO APPLIED/)||[])[1]||'';
+  const entry=(t.match(/Entry point 0:\s*([A-Z]{4})/)||[])[1]||'';
+  const exit=(t.match(/Exit point 0:\s*([A-Z]{4})/)||[])[1]||'';
+  const crit=(t.match(/MOST CRITICAL FUEL SCENARIO AT\s*:\s*(ETP\d+)/)||[])[1]||'';
+  const alts=[],etps=[],lines=t.split('\n');
+  const aRe=/^([A-Z]{4})\s+SUITABLE FROM\s+(\d{3,4})\s+UTC\s*\/\s*TO\s+(\d{3,4})\s+UTC/;
+  const eRe=/^(ETP\d)\s+([A-Z]{4}\/[A-Z]{4})\s+(\d+\/\d+)\s+([PM]\d+\/[PM]\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+\/[\d.]+)/;
+  const seenA=new Set(),seenE=new Set();
+  for(let i=0;i<lines.length;i++){
+    const l=lines[i].trim();
+    let m=l.match(aRe); if(m){ if(!seenA.has(m[1])){seenA.add(m[1]);alts.push({icao:m[1],from:m[2],to:m[3]});} continue; }
+    m=l.match(eRe);
+    if(m){ if(seenE.has(m[1]))continue; seenE.add(m[1]);
+      const cm=(lines[i+1]||'').trim().match(/^([NS]\d{5,6})\s+([EW]\d{6,7})/);
+      etps.push({n:m[1],pair:m[2],gc:m[3],wc:m[4],cfr:m[5],fob:m[6],exc:m[7],time:m[8],coordRaw:cm?cm[1]+' '+cm[2]:''}); }
   }
-  const ERA=/^([A-Z]{4})\s+(Enroute|Departure|Destination)\s*\/?\s*(\d{3,4})\s*[–-]\s*(\d{3,4})\s*UTC\s+(.+)/;
-  const eras=[];
-  for(const l of t2){
-    const m=l.trim().match(ERA); if(!m)continue;
-    const rest=m[5].trim();
-    const etaM=rest.match(/^(≈?\d{3,4}Z\s*\([^)]*\))/);
-    const vM=rest.match(/\)\s*[–-]\s*(.+)$/);
-    eras.push({era:m[1],role:m[2],win:m[3]+'–'+m[4]+'Z',eta:etaM?etaM[1]:'',verdict:vM?vM[1].trim():rest});
-  }
-  const full=lines.join('\n');
-  const minM=full.match(/(\d{3}) ?MIN EDTO/);
-  const dueM=full.match(/DUE TO ([A-Z][A-Za-z /]+?)(?:[,.]|\s5항|\sFOM|\n)/);
-  const maxM=full.match(/Maximum Diversion Time\s*(\d+)\s*분/);
-  const crit=points.find(p=>/Critical/.test(p.type));
-  return {min:minM?minM[1]:'',due:dueM?dueM[1].trim():'',max:maxM?maxM[1]:'',crit,points,eras};
+  if(!alts.length && !etps.length && !min)return null;
+  return {min,entry,exit,crit,alts,etps};
 }
-function renderEDTO(t){
+function edtoCoord(raw){const m=(raw||'').match(/([NS])(\d{2})(\d{3})\s+([EW])(\d{3})(\d{3})/);
+  return m?m[1]+m[2]+'°'+m[3].slice(0,2)+'.'+m[3].slice(2)+"' "+m[4]+m[5]+'°'+m[6].slice(0,2)+'.'+m[6].slice(2)+"'":(raw||'—');}
+function edtoNum(s){return s?String(parseInt(s,10)).replace(/\B(?=(\d{3})+(?!\d))/g,','):'—';}
+function renderEDTO(d){
   const box=document.getElementById('edto-body'); if(!box)return;
   const sub=document.getElementById('edto-sub');
-  const d=t?parseEDTO(t):null;
-  if(!d || (!d.points.length && !d.eras.length)){
-    if(sub)sub.textContent='브리핑을 불러오면 ⑨ EDTO 내용이 표시됩니다.';
-    box.innerHTML='<div class="lbl" style="color:var(--gray);margin-top:12px">브리핑 ⑨ EDTO 섹션이 없습니다. (단거리편 등 EDTO 미적용이거나, 브리핑을 아직 불러오지 않음)</div>';
+  if(!d || (!d.etps.length && !d.alts.length)){
+    if(sub)sub.textContent='OFP를 불러오면 EDTO 데이터가 표시됩니다.';
+    box.innerHTML='<div class="lbl" style="color:var(--gray);margin-top:12px">OFP에 EDTO 데이터가 없습니다. (EDTO 미적용편이거나 OFP 미로드)</div>';
     return;
   }
-  if(sub)sub.textContent='EDTO '+(d.min?d.min+' MIN':'')+' · Points '+d.points.length+' · ERA '+d.eras.length+' · 브리핑 ⑨ 기반';
+  if(sub)sub.textContent='EDTO '+(d.min?d.min+' MIN':'')+(d.entry?' · Entry '+d.entry:'')+(d.exit?' / Exit '+d.exit:'')+' · OFP 기준';
   const chip=s=>'<span style="display:inline-block;background:#1a2230;border:1px solid var(--line);border-radius:4px;padding:3px 8px;font-size:.72rem;color:var(--white)">'+s+'</span>';
   let h='<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px">'+
-    chip('EDTO <b style="color:var(--orange)">'+esc(d.min||'?')+' MIN</b>')+
-    (d.max?chip('MAX DIV '+esc(d.max)+' min'):'')+
-    (d.crit?chip('CRITICAL <b class="apt">'+esc(d.crit.point)+'</b> '+esc(d.crit.tp)+' / '+esc(d.crit.utc)+(d.crit.era?' · '+esc(d.crit.era):'')):'')+'</div>';
-  if(d.due)h+='<div class="pl" style="font-size:.7rem;color:var(--gray);margin-bottom:4px">적용 사유: '+esc(d.due)+'</div>';
-  if(d.points.length){
-    h+='<div class="navsect">표 1 — EDTO Points (EEP / ETP / EXP)</div>';
-    h+='<table class="wxt"><tr><th style="width:12%">Point</th><th style="width:11%">Type</th><th>좌표 (LAT / LONG)</th><th style="width:15%">T+ / UTC</th><th style="width:14%">ERA</th><th>거리 · rule</th></tr>';
-    d.points.forEach(p=>{const cr=/Critical/.test(p.type);
-      h+='<tr'+(cr?' class="sev"':'')+'><td class="aptc">'+esc(p.point)+'</td><td>'+esc(p.type)+'</td><td class="nid">'+esc(p.coord||'—')+'</td><td><span class="tt">'+esc(p.tp)+'</span> / '+esc(p.utc)+'</td><td class="apt">'+esc(p.era)+'</td><td>'+esc(p.rule)+'</td></tr>';});
+    (d.min?chip('EDTO <b style="color:var(--orange)">'+esc(d.min)+' MIN</b>'):'')+
+    (d.entry?chip('ENTRY <b class="apt">'+esc(d.entry)+'</b>'):'')+
+    (d.exit?chip('EXIT <b class="apt">'+esc(d.exit)+'</b>'):'')+
+    (d.crit?chip('CRITICAL <b style="color:var(--orange)">'+esc(d.crit)+'</b>'):'')+'</div>';
+  // ETP 표
+  if(d.etps.length){
+    h+='<div class="navsect">Equal Time Points (EEP→ETP→EXP)</div>';
+    h+='<table class="wxt"><tr><th style="width:8%">ETP</th><th style="width:15%">Divert Alt</th><th>좌표 (LAT / LONG)</th><th style="width:13%">G/C Dist (nm)</th><th style="width:13%">Divert Time</th><th style="width:12%">CFR (lbs)</th><th style="width:12%">FOB (lbs)</th></tr>';
+    d.etps.forEach(e=>{const cr=(d.crit&&d.crit.replace(/^ETP0?/,'')===e.n.replace(/^ETP/,''));
+      h+='<tr'+(cr?' class="sev"':'')+'><td class="aptc">'+esc(e.n)+(cr?' ★':'')+'</td><td class="apt">'+esc(e.pair.replace('/',' / '))+'</td><td class="nid">'+esc(edtoCoord(e.coordRaw))+'</td><td class="tt">'+esc(e.gc.replace('/',' / '))+'</td><td>'+esc(e.time.replace('/',' / '))+'</td><td>'+esc(edtoNum(e.cfr))+'</td><td>'+esc(edtoNum(e.fob))+'</td></tr>';});
     h+='</table>';
   }
-  if(d.eras.length){
-    h+='<div class="navsect">표 2 — EDTO ERA (Enroute Alternate)</div>';
-    h+='<table class="wxt"><tr><th style="width:11%">ERA</th><th style="width:14%">역할</th><th style="width:18%">Suitable (UTC)</th><th style="width:20%">ETA</th><th>적합 여부</th></tr>';
-    d.eras.forEach(e=>{const vc=/부적합|NG\b/.test(e.verdict)?'var(--red)':(/조건부|제약/.test(e.verdict)?'var(--orange)':'var(--green)');
-      h+='<tr><td class="aptc">'+esc(e.era)+'</td><td>'+esc(e.role)+'</td><td>'+esc(e.win)+'</td><td class="tt">'+esc(e.eta||'—')+'</td><td style="color:'+vc+';font-weight:600">'+esc(e.verdict)+'</td></tr>';});
+  // ERA(EDTO alternate) 표
+  if(d.alts.length){
+    h+='<div class="navsect">EDTO Enroute Alternates</div>';
+    h+='<table class="wxt"><tr><th style="width:18%">Airport</th><th style="width:34%">Suitable FROM (UTC)</th><th>Suitable TO (UTC)</th></tr>';
+    d.alts.forEach(a=>{const isEE=(a.icao===d.entry||a.icao===d.exit);
+      h+='<tr><td class="aptc">'+esc(a.icao)+(a.icao===d.entry?' <span style="color:var(--gray)">(Entry)</span>':'')+(a.icao===d.exit?' <span style="color:var(--gray)">(Exit)</span>':'')+'</td><td class="tt">'+esc(a.from)+'Z</td><td class="tt">'+esc(a.to)+'Z</td></tr>';});
     h+='</table>';
   }
-  h+='<div class="pl" style="font-size:.66rem;color:var(--gray);margin-top:6px">※ 브리핑 ⑨ 기반 · 좌표/UTC는 OFP 계획치. 전체 서술·연료·Cockpit Prep은 BRIEFING FULL 탭. EDTO Chart는 Aviator에서 별도 확인.</div>';
+  h+='<div class="pl" style="font-size:.66rem;color:var(--gray);margin-top:6px">※ OFP EDTO EQUAL TIME POINT DATA 기준. CFR=Critical Fuel Required, FOB=Fuel On Board(ETP 시점), G/C=Great Circle. EDTO Chart는 Aviator에서 별도 확인.</div>';
   box.innerHTML=h;
 }
 // MEL / CDL 표 — 브리핑 우선, 없으면 OFP MEL/CDL ITEMS로 폴백(브리핑 NIL 오기재 방지)
@@ -1050,7 +1048,7 @@ function restoreSession(){
   try{const s=localStorage.getItem('a350mfd_session'); if(!s)return;
     const o=JSON.parse(s);
     if(o.d)applyData(o.d);
-    if(o.brief){BRIEF=o.brief; renderNavaids(BRIEF.navaids||[]); renderEDTO(BRIEF.full||'');}
+    if(o.brief){BRIEF=o.brief; renderNavaids(BRIEF.navaids||[]);}
     document.getElementById('msg').textContent='이전 세션 복원됨 (CLR로 초기화)';
   }catch(e){}
 }
@@ -1103,7 +1101,7 @@ async function loadOFP(file){
     const text=await pdfText(await file.arrayBuffer(),(i,n)=>{fill.style.width=Math.round(i/n*92)+'%';});
     if(!/FLIGHT RELEASE/.test(text)){document.getElementById('msg').textContent='OFP가 아닌 것 같습니다.';progEnd();return;}
     const d=parseOFP(text); applyData(d);
-    BRIEF=extractBriefFromOFP(text); BRIEF.ofpMel=BRIEF.mel; renderNavaids(BRIEF.navaids); renderEDTO(BRIEF.full||'');
+    BRIEF=extractBriefFromOFP(text); BRIEF.ofpMel=BRIEF.mel; renderNavaids(BRIEF.navaids);
     saveSession(d,BRIEF);
     document.getElementById('ov-sub').textContent=(d.fltNbr||'')+'  '+(d.from||'')+' → '+(d.to||'')+'  · OFP 원본 추출 (WX·NOTAM·NAVAID)';
     document.getElementById('msg').textContent='OFP 자동입력 · 브리핑/NAVAID 추출 완료';
@@ -1115,7 +1113,7 @@ async function loadBrief(file){
   progStart(); const fill=document.getElementById('fill');
   try{
     const text=await pdfText(await file.arrayBuffer(),(i,n)=>{fill.style.width=Math.round(i/n*92)+'%';});
-    const ofpMel=BRIEF.ofpMel; BRIEF=parseBrief(text); BRIEF.rich=true; BRIEF.ofpMel=ofpMel; renderEDTO(BRIEF.full||'');
+    const ofpMel=BRIEF.ofpMel; BRIEF=parseBrief(text); BRIEF.rich=true; BRIEF.ofpMel=ofpMel;
     const clean=text.replace(/\s/g,'');
     BRIEF.broken=(clean.length<250);   // 브라우저 텍스트 추출 거의 실패(폰트 ToUnicode 없음)
     document.getElementById('ov-sub').textContent=BRIEF.broken
@@ -1143,7 +1141,7 @@ document.getElementById('btn-clear').onclick=()=>{
   document.querySelectorAll('.mx').forEach(e=>{e.textContent='';e.className='mx';});
   document.getElementById('step-init').textContent='---';
   document.getElementById('step-rows').innerHTML='<div class="lbl" style="color:var(--gray);margin-top:10px">OFP를 불러오면 ATC FPL 기준 STEP이 표시됩니다.</div>';
-  renderEDTO('');
+  renderEDTO(null);
   document.getElementById('rte-body').textContent='— NO FLIGHT PLAN —';
 };
 
