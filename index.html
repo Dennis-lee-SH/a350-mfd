@@ -456,8 +456,8 @@ function parseSteps(t){
   const blk=t.slice(i,e);
   const init=g(blk,/-[NKM]\d{3,4}([FS]\d{3,4})\b/);   // initial cleared level = first CRZ FL
   // 속도 접두 N/K/M(Mach) 모두, waypoint는 명칭 또는 lat/long(41N170E, 40N160E) 허용
-  const re=/([A-Z0-9]{4,7})\/[NKM]\d{3,4}([FS]\d{3,4})/g; let m,steps=[];
-  while((m=re.exec(blk))!==null){ if(!/[A-Z]/.test(m[1]))continue; steps.push({wpt:m[1],fl:lvlToFL(m[2]),raw:m[2]}); }
+  const re=/([A-Z0-9]{2,7})\/[NKM]\d{3,4}([FS]\d{3,4})/g; let m,steps=[];
+  while((m=re.exec(blk))!==null){ if(!/[A-Z]/.test(m[1]))continue; if(/^[A-Z]{1,2}\d+$/.test(m[1]))continue; steps.push({wpt:m[1],fl:lvlToFL(m[2]),raw:m[2]}); }
   return {init:init?lvlToFL(init).replace('FL',''):null, steps};
 }
 
