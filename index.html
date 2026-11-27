@@ -472,6 +472,7 @@ function parseOFP(t){
   m=t.match(/ALTN\/(\w{4})\s+(\d+)\s+([\d.]+)/); if(m){d.altn=m[1];d.altnFuel=m[2];d.altnTime=m[3];}
   d.tripFuel=g(t,/TRIP\s+(\d+)\s+[\d.]+/); d.tripTime=g(t,/TRIP\s+\d+\s+([\d.]+)/);
   d.cont=g(t,/CONT\s+(\d+)/); d.finalRes=g(t,/FINAL RES\s+(\d+)/);
+  d.contPct=g(t,/(\d+(?:\.\d+)?)\s*PCT\s+CONT/); d.finalTime=g(t,/FINAL RES\s+\d+\s+([\d.]+)/);
   d.fod=g(t,/FOD\s+(\d+)/); d.taxi=g(t,/TAXI\s+(\d+)/); d.ramp=g(t,/RAMP OUT\s+(\d+)/);
   d.zfw=g(t,/\bZFW\s+(\d+)/); d.tow=g(t,/\bTOW\s+(\d+)/); d.ldw=g(t,/\bLDW\s+(\d+)/);
   d.mzfw=g(t,/MZFW\s+(\d+)/); d.mtow=g(t,/MTOW\s+(\d+)/); d.mldw=g(t,/MLDW\s+(\d+)/);
@@ -656,9 +657,9 @@ function applyData(d){
   fillBox('crzFl',d.crzFl);fillBox('crzTemp',d.crzTemp);fillBox('ci',d.ci);fillBox('apms',d.apms);
   fillBox('zfw',valLb(d.zfw));fillBox('block',valLb(d.ramp));fillBox('taxi',valLb(d.taxi));
   setF('trip',FMT(LBS(d.tripFuel)));setF('tripT',HM(d.tripTime));
-  fillBox('rsv',valLb(d.cont));fillBox('rsvP','5.0%');
+  fillBox('rsv',valLb(d.cont));fillBox('rsvP',d.contPct?(+d.contPct).toFixed(1)+'%':null);
   fillBox('altnF',valLb(d.altnFuel));setF('altnT',HM(d.altnTime));
-  fillBox('final',valLb(d.finalRes));fillBox('finalT','00:30');
+  fillBox('final',valLb(d.finalRes));fillBox('finalT',HM(d.finalTime));
   fillBox('pax',d.pax);
   document.querySelectorAll('[data-f=tow]').forEach(e=>{if(FMT(LBS(d.tow)))e.textContent=FMT(LBS(d.tow));});
   document.querySelectorAll('[data-f=lw]').forEach(e=>{if(FMT(LBS(d.ldw)))e.textContent=FMT(LBS(d.ldw));});
